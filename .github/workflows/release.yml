@@ -1,0 +1,43 @@
+name: Repackage nightly
+
+on:
+  schedule:
+    - cron: "23 7 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEEP: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 7-Zip if missing
+        run: command -v 7z || (sudo apt-get update && sudo apt-get install -y p7zip-full)
+
+      - name: Repackage the newest usable nightly
+        run: |
+          released=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(startswith("nightly-")) | ltrimstr("nightly-")] | max // ""')
+          python3 repack.py --released "$released"
+
+      - name: Publish, then remove old releases
+        run: |
+          [ -f dist/date.txt ] || exit 0
+          date=$(cat dist/date.txt)
+          # The commit also stops GitHub from pausing the schedule after 60 days without activity.
+          cp dist/date.txt latest.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.txt
+          git diff --cached --quiet || { git commit -m "Repackage nightly $date"; git push; }
+          gh release create "nightly-$date" dist/*.zip --target "$(git rev-parse HEAD)" --title "RetroArch nightly $date" --notes-file dist/notes.md --latest
+          gh release list --limit 100 --json tagName --jq '[.[].tagName | select(startswith("nightly-"))] | sort | reverse | .[]' |
+            tail -n +$((KEEP + 1)) | while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done
